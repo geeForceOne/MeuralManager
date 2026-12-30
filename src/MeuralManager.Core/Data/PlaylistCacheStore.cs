@@ -308,23 +308,42 @@ public sealed class PlaylistCacheStore
     // button, not on every browse.
     public async Task FullRefreshAsync(MeuralApiClient client, IProgress<string>? progress, CancellationToken ct)
     {
-        var galleries = await client.GetAllGalleriesAsync(progress, ct);
-        var items = await client.GetAllItemsAsync(progress, ct);
+        var galleries = await client.GetAllGalleriesAsync(progress, ct, retry: true);
+        var items = await client.GetAllItemsAsync(progress, ct, retry: true);
 
-        var devices = await client.GetAllDevicesAsync(progress, ct);
+        var devices = await client.GetAllDevicesAsync(progress, ct, retry: true);
         var deviceGalleryPairs = new List<(long DeviceId, long GalleryId)>();
         foreach (var device in devices)
         {
             if (device.Id is not long deviceId)
                 continue;
 
-            var deviceGalleries = await client.GetDeviceGalleriesAsync(deviceId, progress, ct);
+            var deviceGalleries = await client.GetDeviceGalleriesAsync(deviceId, progress, ct, retry: true);
             foreach (var g in deviceGalleries)
             {
                 if (g.Id is long galleryId)
                     deviceGalleryPairs.Add((deviceId, galleryId));
             }
         }
+
+        await ReplaceAllAsync(galleries, items, devices, deviceGalleryPairs, progress, ct);
+    }
+
+    // Replaces the entire local cache with a finished scan, all or nothing.
+    public async Task ReplaceAllAsync(
+        List<MeuralGallery> galleries, List<MeuralItem> items, List<MeuralDevice> devices,
+        List<(long DeviceId, long GalleryId)> deviceGalleryPairs, IProgress<string>? progress, CancellationToken ct)
+    {
+        // Meural can list an entry twice, e.g. when a list shifts while its pages are being read.
+        // The tables allow each id once, so a single repeat would otherwise fail the whole scan.
+        galleries = WithoutRepeats(galleries, g => g.Id, "playlist", progress)
+            .Select(g => g with { ItemIds = WithoutRepeats(g.ItemIds ?? [], id => id, $"picture in playlist {g.Id}", progress) })
+            .ToList();
+        items = WithoutRepeats(items, i => i.Id, "upload", progress);
+        devices = WithoutRepeats(devices, d => d.Id, "frame", progress);
+        deviceGalleryPairs = WithoutRepeats(deviceGalleryPairs, p => p, "playlist on a frame", progress);
+
+        progress?.Report("Saving the scan...");
 
         await using var conn = await OpenAsync(ct);
         await using var tx = conn.BeginTransaction();
@@ -425,6 +444,14 @@ public sealed class PlaylistCacheStore
         tx.Commit();
 
         progress?.Report($"Cache refreshed: {galleries.Count} playlist(s), {items.Count} upload(s), {devices.Count} frame(s).");
+    }
+
+    private static List<T> WithoutRepeats<T, TKey>(List<T> list, Func<T, TKey> key, string label, IProgress<string>? progress)
+    {
+        var distinct = list.DistinctBy(key).ToList();
+        if (distinct.Count < list.Count)
+            progress?.Report($"Ignored {list.Count - distinct.Count} repeated entries ({label}).");
+        return distinct;
     }
 
     // Inserts or updates just a gallery's Id/Name - never touches its

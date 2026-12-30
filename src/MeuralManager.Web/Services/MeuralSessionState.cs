@@ -3,6 +3,7 @@ using MeuralManager.Core.Data;
 using MeuralManager.Core.Models;
 using MeuralManager.Core.Services;
 using Microsoft.AspNetCore.DataProtection;
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace MeuralManager.Web.Services;
@@ -24,7 +25,7 @@ namespace MeuralManager.Web.Services;
 // survives a container restart the way the in-memory-only version didn't.
 public sealed class MeuralSessionState(
     IHostEnvironment env, ImageCacheManager imageCache, IDataProtectionProvider dataProtection, ImmichProxyRegistry immichProxy,
-    DateDisplay dates) : IDisposable
+    DateDisplay dates, ILogger<MeuralSessionState> logger) : IDisposable
 {
     private readonly string _cacheRoot = Environment.GetEnvironmentVariable("CACHE_ROOT_PATH")
         ?? Path.Combine(env.ContentRootPath, "cache");
@@ -58,6 +59,10 @@ public sealed class MeuralSessionState(
     // down its state and made a scan look like it had silently stopped.
     public bool IsScanning { get; private set; }
     public ActivityLog ScanLog { get; } = new();
+
+    // Why the latest scan failed, for the Dashboard; null once a scan starts or succeeds. The
+    // previous scan's data stays in place after a failure.
+    public string? ScanError { get; private set; }
 
     public List<MeuralItem>? AllItemsCache { get; private set; }
     public List<MeuralGallery>? AllGalleriesCache { get; private set; }
@@ -122,6 +127,7 @@ public sealed class MeuralSessionState(
         _cacheStore = null;
         FrameOrientations = [];
         IsScanning = false;
+        ScanError = null;
         ScanLog.Clear();
         InvalidateCaches();
         Changed?.Invoke();
@@ -137,22 +143,28 @@ public sealed class MeuralSessionState(
 
         try
         {
-            var lastRefreshed = await _cacheStore.GetLastRefreshedUtcAsync(CancellationToken.None);
-            if (lastRefreshed is null)
-                return;
-
-            AllGalleriesCache = await _cacheStore.GetGalleriesAsync(CancellationToken.None);
-            AllItemsCache = await _cacheStore.GetAllItemsAsync(CancellationToken.None);
-            AllDevicesCache = await _cacheStore.GetDevicesAsync(CancellationToken.None);
-            DeviceGalleriesCache = await _cacheStore.GetDeviceGalleriesAsync(CancellationToken.None);
-            FavoriteGalleryIds = await _cacheStore.GetFavoriteGalleryIdsAsync(CancellationToken.None);
-            LastScannedUtc = lastRefreshed;
+            await HydrateFromCacheAsync(_cacheStore);
         }
         catch (Exception ex)
         {
             // Best-effort - a missing/corrupt cache file just means the Dashboard prompts to scan.
             ScanLog.Append($"Couldn't load the saved cache: {ex.Message}");
+            logger.LogWarning(ex, "Couldn't load the saved cache");
         }
+    }
+
+    private async Task HydrateFromCacheAsync(PlaylistCacheStore store)
+    {
+        var lastRefreshed = await store.GetLastRefreshedUtcAsync(CancellationToken.None);
+        if (lastRefreshed is null)
+            return;
+
+        AllGalleriesCache = await store.GetGalleriesAsync(CancellationToken.None);
+        AllItemsCache = await store.GetAllItemsAsync(CancellationToken.None);
+        AllDevicesCache = await store.GetDevicesAsync(CancellationToken.None);
+        DeviceGalleriesCache = await store.GetDeviceGalleriesAsync(CancellationToken.None);
+        FavoriteGalleryIds = await store.GetFavoriteGalleryIdsAsync(CancellationToken.None);
+        LastScannedUtc = lastRefreshed;
     }
 
     // The one shared full account scan. Safe to call repeatedly - it always re-fetches
@@ -166,26 +178,50 @@ public sealed class MeuralSessionState(
             return;
 
         IsScanning = true;
+        ScanError = null;
         ScanLog.Clear();
         Changed?.Invoke();
+
+        // The container log gets the same lines, so a scan can still be looked into after the tab
+        // is closed. The short id tells two scans running at once apart; never log the email.
+        var scanId = Guid.NewGuid().ToString("N")[..6];
+        var started = Stopwatch.GetTimestamp();
+        var progress = new ScanProgress(message =>
+        {
+            ScanLog.Append(message);
+            logger.LogInformation("Scan {ScanId}: {Message}", scanId, message);
+        });
+        progress.Report($"Scan started (version {AppInfo.DisplayVersion}).");
         try
         {
             var client = Client ?? throw new InvalidOperationException("Not signed in.");
-            await _cacheStore.FullRefreshAsync(client, ScanLog.AsProgress(), CancellationToken.None);
-            await TryHydrateFromCacheAsync();
+            await _cacheStore.FullRefreshAsync(client, progress, CancellationToken.None);
+            await HydrateFromCacheAsync(_cacheStore);
+            progress.Report($"Scan finished after {Seconds()} s.");
 
             if (Email is not null && AllItemsCache is { Count: > 0 } items)
                 imageCache.QueueWarmup(Email, items);
         }
         catch (Exception ex)
         {
-            ScanLog.Append($"Scan failed: {ex.Message}");
+            ScanError = ReadRetry.Describe(ex);
+            ScanLog.Append($"Scan failed after {Seconds()} s: {ScanError} [{ex.GetType().Name}: {ex.Message}]");
+            logger.LogError(ex, "Scan {ScanId}: failed after {Seconds} s: {Reason}", scanId, Seconds(), ScanError);
         }
         finally
         {
             IsScanning = false;
             Changed?.Invoke();
         }
+
+        int Seconds() => (int)Stopwatch.GetElapsedTime(started).TotalSeconds;
+    }
+
+    // Progress<T> posts its lines, so the last ones could land after "Scan failed". This writes
+    // each line right away and keeps them in order.
+    private sealed class ScanProgress(Action<string> write) : IProgress<string>
+    {
+        public void Report(string value) => write(value);
     }
 
     // Every gallery id loaded on at least one frame - used by Unused Playlists.

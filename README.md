@@ -87,6 +87,18 @@ something that actually worked. The app checks on Meural while it waits, and onl
 failure once Meural confirms the change didn't happen. Uploads get two minutes instead of 30
 seconds.
 
+## When a scan fails
+
+If Meural is slow or answers with an error, the scan tries that step up to three times. If it still
+fails, the Dashboard says why and keeps the data from the previous scan. The Activity Log on the
+Dashboard shows every step of the latest scan. The same lines go to the container log:
+
+```
+docker compose logs --timestamps | grep "Scan "
+```
+
+The scan's log lines contain IDs, counts and timings, but no email address, picture names or keys.
+
 ## Dates and times
 
 Pick a region format and time zone in Settings. Every date and time in the app follows them:
