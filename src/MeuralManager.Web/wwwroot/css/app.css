@@ -1126,6 +1126,19 @@ a { color: var(--accent-strong); }
     flex-wrap: wrap;
 }
 
+.scan-error {
+    background: var(--danger-soft);
+    color: var(--danger-strong);
+    border-radius: var(--radius-md);
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    font-size: 0.9rem;
+}
+
+.scan-log {
+    margin-bottom: 24px;
+}
+
 .scan-status {
     flex: 1;
     display: flex;

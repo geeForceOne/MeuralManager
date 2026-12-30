@@ -33,6 +33,24 @@
     </button>
 </div>
 
+@if (!Session.IsScanning)
+{
+    @if (Session.ScanError is not null)
+    {
+        <div class="scan-error" role="alert">
+            <strong>The last scan didn't finish.</strong> @Session.ScanError
+            @(Session.HasScanned ? "You're still seeing the data from the scan before it." : "")
+            Try again, or open the Activity Log below for details.
+        </div>
+    }
+    @if (Session.ScanLog.Entries.Count > 0)
+    {
+        <div class="scan-log">
+            <ActivityLogPanel Log="Session.ScanLog" />
+        </div>
+    }
+}
+
 <div class="card-grid">
     <a class="tool-card" href="/playlists">
         <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6.5a1.5 1.5 0 0 1 1.5-1.5h4l1.5 2h7.5A1.5 1.5 0 0 1 20 8.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5Z" stroke-linejoin="round"/></svg>

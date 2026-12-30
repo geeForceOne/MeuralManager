@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.18.0 - 2026-12-30
+
+### New
+
+- The Dashboard tells you when a scan didn't finish, and why. Until now a failed scan just closed and left the old data in place without a word.
+- The Activity Log of the latest scan stays on the Dashboard. It shows every step with its timing, any retries and skipped duplicates. The same lines go to the container log, without your email address, picture names or keys.
+
+### Fixed
+
+- Rescans fail less often: when Meural is slow or answers with an error, the scan tries that step up to three times instead of giving up.
+- A picture, playlist or frame that Meural lists twice no longer makes the whole scan fail.
+
 ## 1.17.0 - 2026-11-23
 
 ### New
